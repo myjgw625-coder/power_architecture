@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AI 伺服器機櫃：800V 高壓輸入與多級降壓動畫</title>
+<style>
+  :root {
+    --bg: #0f172a;
+    --panel: #1e293b;
+    --text: #f8fafc;
+    --subtext: #94a3b8;
+    --hv-color: #ef4444;     /* 800V 紅 */
+    --mv-color: #f59e0b;     /* 48V 琥珀 */
+    --lv-color: #38bdf8;     /* 0.8V 藍 */
+    --accent: #10b981;
+  }
+  * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif; }
+  body {
+    margin: 0; padding: 20px;
+    background: var(--bg); color: var(--text);
+    display: flex; flex-direction: column; align-items: center;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 8px 0; text-align: center; }
+  p.subtitle { color: var(--subtext); margin: 0 0 20px 0; font-size: 0.95rem; text-align: center; }
+  
+  .controls {
+    background: var(--panel); padding: 15px 25px; border-radius: 12px;
+    display: flex; flex-wrap: wrap; gap: 20px; align-items: center; justify-content: center;
+    box-shadow: 0 4px 20px rgba(0,0,0,0.4); margin-bottom: 20px; width: 100%; max-width: 960px;
+  }
+  .btn-group { display: flex; gap: 10px; }
+  button {
+    padding: 10px 18px; border: none; border-radius: 8px; cursor: pointer;
+    font-weight: bold; font-size: 0.95rem; transition: all 0.2s;
+    background: #334155; color: var(--text);
+  }
+  button.active { background: var(--accent); color: #052e16; box-shadow: 0 0 12px rgba(16,185,129,0.5); }
+  button:hover:not(.active) { background: #475569; }
+
+  .slider-box { display: flex; align-items: center; gap: 10px; font-size: 0.95rem; }
+  input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+
+  .canvas-container {
+    position: relative; width: 100%; max-width: 960px;
+    background: var(--panel); border-radius: 16px; padding: 15px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+  }
+  canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #090d16; }
+
+  .metrics {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+    gap: 15px; width: 100%; max-width: 960px; margin-top: 20px;
+  }
+  .card {
+    background: var(--panel); padding: 16px; border-radius: 12px;
+    border-left: 4px solid var(--accent);
+  }
+  .card h3 { margin: 0 0 6px 0; font-size: 0.85rem; color: var(--subtext); }
+  .card .val { font-size: 1.4rem; font-weight: bold; }
+  .card .desc { font-size: 0.8rem; color: var(--subtext); margin-top: 4px; }
+</style>
+</head>
+<body>
+
+  <h1>AI 伺服器機櫃供電架構：為什麼要「800V 進櫃、再多級降壓」？</h1>
+  <p class="subtitle">觀察電子流動密度（電流大小）、導體粗細與線路發熱（銅損）的動態變化</p>
+
+  <div class="controls">
+    <div class="btn-group">
+      <button id="btn800" class="active" onclick="setMode(800)">🚀 新一代 800V DC 高壓輸入</button>
+      <button id="btn54" onclick="setMode(54)">🐢 傳統 54V DC 低壓輸入</button>
+    </div>
+    <div class="slider-box">
+      <label for="powerSlider">機櫃總功耗 (P)：</label>
+      <input type="range" id="powerSlider" min="200" max="1000" step="100" value="1000" oninput="updatePower(this.value)">
+      <span id="powerLabel" style="font-weight:bold; color:#10b981; min-width:75px;">1000 kW</span>
+    </div>
+  </div>
+
+  <div class="canvas-container">
+    <canvas id="simCanvas" width="930" height="440"></canvas>
+  </div>
+
+  <div class="metrics">
+    <div class="card" style="border-color: #ef4444;">
+      <h3>1. 機櫃入口傳輸電流 (I = P / V)</h3>
+      <div class="val" id="mCurrent">1,250 A</div>
+      <div class="desc" id="mCurrentDesc">高壓使電流大幅縮小，電子從容通過</div>
+    </div>
+    <div class="card" style="border-color: #f59e0b;">
+      <h3>2. 傳輸線熱損耗指標 (P_loss ∝ I²)</h3>
+      <div class="val" id="mLoss">1.0x (基準)</div>
+      <div class="desc" id="mLossDesc">損耗極低，無需誇張的粗重銅排</div>
+    </div>
+    <div class="card" style="border-color: #38bdf8;">
+      <h3>3. 進入 GPU 核心前最終電壓</h3>
+      <div class="val">0.8 V DC</div>
+      <div class="desc">電流暴增至數十萬安培，必須貼近晶片降壓</div>
+    </div>
+    <div class="card" style="border-color: #10b981;">
+      <h3>4. 內部銅排重量估算 (1MW級)</h3>
+      <div class="val" id="mCopper">~110 kg</div>
+      <div class="desc" id="mCopperDesc">省下約 45% 銅材與機櫃散熱空間</div>
+    </div>
+  </div>
+
+<script>
+const canvas = document.getElementById('simCanvas');
+const ctx = canvas.getContext('2d');
+
+let inputVoltage = 800; // 800V or 54V
+let totalPowerKW = 1000; // 200kW ~ 1000kW
+let particles = [];
+
+function setMode(v) {
+  inputVoltage = v;
+  document.getElementById('btn800').classList.toggle('active', v === 800);
+  document.getElementById('btn54').classList.toggle('active', v === 54);
+  updateMetrics();
+  initParticles();
+}
+
+function updatePower(val) {
+  totalPowerKW = parseInt(val);
+  document.getElementById('powerLabel').innerText = totalPowerKW + ' kW';
+  updateMetrics();
+  initParticles();
+}
+
+function updateMetrics() {
+  const current = Math.round((totalPowerKW * 1000) / inputVoltage);
+  document.getElementById('mCurrent').innerText = current.toLocaleString() + ' A';
+  
+  if (inputVoltage === 800) {
+    document.getElementById('mCurrentDesc').innerText = '高壓使電流壓低約 15 倍，線材輕量化';
+    document.getElementById('mLoss').innerText = ((totalPowerKW/1000)**2).toFixed(2) + 'x (極低損耗)';
+    document.getElementById('mLoss').style.color = '#10b981';
+    document.getElementById('mLossDesc').innerText = '發熱量極低，電力高效送達機櫃';
+    document.getElementById('mCopper').innerText = Math.round(110 * (totalPowerKW/1000)) + ' kg';
+    document.getElementById('mCopperDesc').innerText = '體積精巧，讓出空間給算力與液冷';
+  } else {
+    document.getElementById('mCurrentDesc').innerText = '電流極度龐大，線路面臨嚴重過熱瓶頸！';
+    const ratio = Math.round((800/54)**2 * ((totalPowerKW/1000)**2));
+    document.getElementById('mLoss').innerText = ratio + 'x (嚴重發熱!)';
+    document.getElementById('mLoss').style.color = '#ef4444';
+    document.getElementById('mLossDesc').innerText = 'I²R 平方效應導致大量電能浪費成廢熱';
+    document.getElementById('mCopper').innerText = Math.round(200 * (totalPowerKW/1000)) + ' kg';
+    document.getElementById('mCopperDesc').innerText = '需要極粗重銅排，佔用大量機櫃空間';
+  }
+}
+
+function initParticles() {
+  particles = [];
+  // Stage 1: PSU -> Rack Input
+  const s1Count = inputVoltage === 800 ? Math.max(6, Math.round(totalPowerKW / 120)) : Math.max(25, Math.round(totalPowerKW / 18));
+  for (let i = 0; i < s1Count; i++) {
+    particles.push({
+      stage: 1,
+      x: 130 + (i / s1Count) * 200,
+      y: 220 + (Math.random() - 0.5) * (inputVoltage === 800 ? 6 : 24),
+      speed: inputVoltage === 800 ? 1.8 : 4.2,
+      size: inputVoltage === 800 ? 3.5 : 4.5
+    });
+  }
+
+  // Stage 2: Rack Busbar (48V)
+  const s2Count = Math.max(15, Math.round(totalPowerKW / 35));
+  for (let i = 0; i < s2Count; i++) {
+    particles.push({
+      stage: 2,
+      x: 455 + (i / s2Count) * 165,
+      y: 220 + (Math.random() - 0.5) * 14,
+      speed: 2.8,
+      size: 4
+    });
+  }
+
+  // Stage 3: PoL -> GPU Core (0.8V - High Current!)
+  const s3Count = Math.max(30, Math.round(totalPowerKW / 15));
+  for (let i = 0; i < s3Count; i++) {
+    particles.push({
+      stage: 3,
+      x: 735 + (i / s3Count) * 75,
+      y: 220 + (Math.random() - 0.5) * 26,
+      speed: 4.5,
+      size: 3.5
+    });
+  }
+}
+
+function drawBox(x, y, w, h, title, sub, borderColor, bg = '#1e293b') {
+  ctx.fillStyle = bg;
+  ctx.strokeStyle = borderColor;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.roundRect(x, y, w, h, 10);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 14px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(title, x + w/2, y + h/2 - 6);
+
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '12px sans-serif';
+  ctx.fillText(sub, x + w/2, y + h/2 + 14);
+}
+
+function drawWire(x1, y1, x2, y2, thickness, color, glowHeat = false) {
+  if (glowHeat) {
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.35)';
+    ctx.lineWidth = thickness + 16;
+    ctx.beginPath();
+    ctx.moveTo(x1, y1);
+    ctx.lineTo(x2, y2);
+    ctx.stroke();
+  }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = thickness;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
+}
+
+function animate() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  // Rack Boundary Box
+  ctx.strokeStyle = '#334155';
+  ctx.setLineDash([6, 6]);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(310, 45, 600, 355);
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#64748b';
+  ctx.font = 'bold 13px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.fillText('📦 AI 伺服器機櫃內部 (Server Rack Boundary)', 325, 70);
+
+  // Stage Labels (Top)
+  ctx.textAlign = 'center';
+  ctx.font = 'bold 13px sans-serif';
+  
+  // Stage 1 Wire (Transmission)
+  const s1Thick = inputVoltage === 800 ? 10 : 34;
+  const s1Color = inputVoltage === 800 ? '#7f1d1d' : '#991b1b';
+  const isHot = (inputVoltage === 54 && totalPowerKW >= 400);
+  drawWire(130, 220, 330, 220, s1Thick, s1Color, isHot);
+
+  ctx.fillStyle = inputVoltage === 800 ? '#fca5a5' : '#ef4444';
+  ctx.fillText(inputVoltage === 800 ? '800V 高壓細線 (低電流/低損耗)' : '54V 低壓超粗銅排 (高電流/嚴重發熱!)', 230, 175);
+  if (isHot) {
+    ctx.fillStyle = '#fbbf24';
+    ctx.fillText('🔥 銅損發熱警告 (I²R)', 230, 265);
+  }
+
+  // Stage 2 Wire (Rack Distribution 48V)
+  drawWire(455, 220, 620, 220, 20, '#78350f', false);
+  ctx.fillStyle = '#fcd34d';
+  ctx.fillText('48V 機櫃匯流排 (安全隔離)', 537, 175);
+
+  // Stage 3 Wire (PoL to GPU 0.8V)
+  drawWire(735, 220, 810, 220, 32, '#0c4a6e', false);
+  ctx.fillStyle = '#7dd3fc';
+  ctx.fillText('0.8V 極低壓大電流', 772, 175);
+
+  // Blocks
+  drawBox(20, 165, 110, 110, '機房電源側櫃', inputVoltage + 'V DC 輸出', '#ef4444');
+  drawBox(330, 165, 125, 110, '第一級降壓', inputVoltage + 'V → 48V', '#f59e0b');
+  drawBox(620, 165, 115, 110, '負載點降壓', '48V → 0.8V', '#38bdf8');
+  drawBox(810, 150, 85, 140, 'AI GPU', '核心運算', '#10b981', '#064e3b');
+
+  // Update & Draw Particles
+  particles.forEach(p => {
+    p.x += p.speed;
+    if (p.stage === 1) {
+      if (p.x > 330) p.x = 130;
+      ctx.fillStyle = '#fca5a5';
+    } else if (p.stage === 2) {
+      if (p.x > 620) p.x = 455;
+      ctx.fillStyle = '#fde68a';
+    } else if (p.stage === 3) {
+      if (p.x > 810) p.x = 735;
+      ctx.fillStyle = '#bae6fd';
+    }
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  // Bottom Annotations
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '12px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText('▲ 遠距離省力傳輸：電壓高、電流小', 230, 330);
+  ctx.fillText('▲ 維護安全隔離：降低電弧觸電風險', 537, 330);
+  ctx.fillText('▲ 保護奈米晶片：防擊穿、控發熱', 772, 330);
+
+  requestAnimationFrame(animate);
+}
+
+updateMetrics();
+initParticles();
+animate();
+</script>
+</body>
+</html>
